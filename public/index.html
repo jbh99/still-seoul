@@ -8,32 +8,27 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header class="top">
-  <div class="brand">
+<header class="sign">
+  <div class="sign-top">
     <h1>아직서울</h1>
-    <span class="en">Still Seoul</span>
+    <div class="sim">
+      <label for="sim">다른 시각으로 보기</label>
+      <input id="sim" type="time" step="600">
+      <button id="simNight" type="button">밤 10시</button>
+      <button id="simReset" type="button">지금으로</button>
+    </div>
   </div>
-  <div class="clock">
-    <span class="label">기준 시각</span>
-    <strong id="clock">--:--</strong>
-    <span id="clockNote" class="label"></span>
-  </div>
-  <div class="sim">
-    <label for="sim">시각 바꿔 보기</label>
-    <input id="sim" type="time" step="600">
-    <button id="simNight" type="button">밤 10시</button>
-    <button id="simReset" type="button">현재 시각</button>
-  </div>
+  <p class="now"><span id="clock">--:--</span><span id="clockNote"></span></p>
+  <p id="lead" class="lead"></p>
 </header>
 
-<p id="notice" class="notice" hidden></p>
-<p id="home" class="home" hidden></p>
+<p id="home" class="strip home" hidden></p>
 
 <main>
   <section class="panel">
     <nav class="tabs" aria-label="보기 선택">
-      <button type="button" data-tab="spots" class="on">열려 있는 곳</button>
-      <button type="button" data-tab="areas">청년이 모인 동네</button>
+      <button type="button" data-tab="spots" class="on">열린 곳</button>
+      <button type="button" data-tab="areas">청년 동네</button>
       <button type="button" data-tab="events">오늘 행사</button>
       <button type="button" data-tab="trains">막차</button>
     </nav>
@@ -45,8 +40,9 @@
   </section>
 </main>
 
+<p id="notice" class="strip notice" hidden></p>
 <footer>
-  자료: 서울 열린데이터광장(서울특별시) — 서울시 야경명소 정보, 서울시 문화행사 정보, 서울시 실시간 도시데이터, 서울교통공사 호선별 첫차·막차 정보.
+  자료는 서울 열린데이터광장(서울특별시)의 야경명소 정보, 문화행사 정보, 실시간 도시데이터, 서울교통공사 첫차·막차 정보입니다.
   운영시간은 원문 문장에서 읽어 낸 값이라 실제와 다를 수 있습니다.
 </footer>
 
