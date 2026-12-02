@@ -24,7 +24,7 @@ node server.mjs
 | 값 | 어디서 받나 | 없을 때 |
 |---|---|---|
 | `SEOUL_API_KEY` | data.seoul.go.kr 인증키 신청 | 샘플 키로 동작 |
-| `KAKAO_JS_KEY` | developers.kakao.com 앱의 JavaScript 키. Web 플랫폼에 `http://127.0.0.1:8797` 등록 필요 | OpenStreetMap 지도로 표시 |
+| `KAKAO_JS_KEY` | developers.kakao.com 앱의 JavaScript 키. 그 키의 JS SDK 도메인에 `http://127.0.0.1:8797` 등록, 제품 설정에서 카카오맵 사용 ON | 평면 지도가 OpenStreetMap으로 표시 |
 | `ANTHROPIC_API_KEY` | platform.claude.com 의 API Keys | 추천 받기 버튼이 꺼짐 |
 
 Windows에서는 `dev\set_keys.ps1` 을 실행하면 키를 가린 채 붙여넣는 창이 뜨고, 확인한 뒤 `.env` 에 저장합니다.
@@ -58,18 +58,32 @@ powershell -ExecutionPolicy Bypass -File dev\set_keys.ps1
 Claude는 화면이 보낸 후보 목록 안에서만 고르고, 답은 JSON 스키마로 받아 목록과 지도에 연결합니다.
 요청마다 Claude API 요금이 듭니다. 안전 분류기가 요청을 거절하면 Anthropic이 권장하는 대체 모델로 다시 시도하도록 켜 두었습니다(`fallbacks: "default"`).
 
-기준 시각은 항상 한국 시각이며, 위쪽 "시각 바꿔 보기"로 밤 시간대를 낮에도 확인할 수 있습니다.
+기준 시각은 항상 한국 시각이며, 위쪽 "다른 시각으로 보기"로 밤 시간대를 낮에도 확인할 수 있습니다.
+주소 끝에 `?t=22:00` 을 붙이면 그 시각의 모습으로 바로 열립니다.
 지도의 "카카오맵 길찾기" 링크는 키 없이도 열립니다.
+
+### 지도 두 가지
+
+| 보기 | 내용 |
+|---|---|
+| 입체 (기본) | three.js로 그린 서울 모형. 열려 있는 곳마다 기둥이 서고, 기둥 높이가 닫을 때까지 남은 시간입니다(6시간 남으면 가장 높음). 한 시간 안에 끝나는 곳은 빨간 기둥, 끝난 곳은 고리만 남습니다. 청년 동네 탭에서는 높이가 20·30대 비율입니다 |
+| 카카오맵 | 카카오맵 JavaScript 지도에 같은 곳을 마커로 표시. 키가 없으면 OpenStreetMap |
+
+입체 지도의 구 경계와 한강은 OpenStreetMap 자료를 `dev/build_geo.mjs` 로 받아 줄인 것(`public/data/seoul.json`)이고, 산과 건물 높이는 2.4배로 과장했습니다. 바닥의 작은 점은 꾸밈이며 자료가 아닙니다.
 
 ## 화면
 
 지하철 "나가는 곳" 안내판(노랑 바탕, 검정 글씨)과 역 시간표를 기준으로 잡았습니다.
 각 줄은 남은 시간이 먼저 오고 이름이 뒤에 옵니다. 한 시간 안에 끝나는 곳만 빨강으로 표시합니다.
+줄 왼쪽의 막대는 입체 지도의 기둥과 같은 값(남은 시간)입니다.
 글꼴은 서울시 서체인 서울남산체이며, 받지 못하면 기기 기본 글꼴로 보입니다.
+
+로고는 시계의 밤 9시부터 새벽 1시까지를 노랗게 남긴 원입니다(`public/brand/mark.svg`).
+안내판 옆 서울 야경 사진(`public/brand/seoul-night.jpg`)은 실제 촬영본이 아니라 fal의 Seedream 5.5로 만든 이미지이며, 화면 아래에도 그렇게 적어 두었습니다.
 
 ## 아직 안 된 것
 
-- 카카오맵 지도 표시는 코드만 있고 실제 키로 확인하지 못했습니다.
+- 입체 지도는 WebGL이 필요합니다. 그리지 못하는 기기에서는 평면 지도만 나옵니다.
 - 방문 인증, "밤 카드" 공유, 영문판은 없습니다.
 - 추천은 장소 사이 이동 시간을 계산하지 않습니다(이동 경로 자료를 아직 붙이지 않음).
 - 공휴일은 평일로 계산합니다.
@@ -82,10 +96,15 @@ server.mjs        서울 API를 대신 불러 주는 서버 (인증키는 서버
 lib/hours.mjs     운영시간 문장 → 시작·종료 시각
 lib/recommend.mjs Claude API 추천 (모델·추론 강도 목록, 프롬프트, 답 형식)
 dev/set_keys.ps1  인증키 입력 창 (Windows)
-public/           화면 (index.html, app.js, style.css, vendor/leaflet)
+dev/build_geo.mjs 입체 지도용 서울 지형 만들기 (OpenStreetMap → public/data/seoul.json)
+public/           화면 (index.html, app.js, style.css)
+public/night3d.js 입체 지도 (three.js)
+public/brand/     로고, 안내판 사진
+public/vendor/    leaflet, three
 test/             운영시간 읽기 테스트 (node --test)
 ```
 
 ## 자료 출처
 
-서울 열린데이터광장(서울특별시). 지도 타일은 OpenStreetMap 기여자, 지도 라이브러리는 Leaflet(BSD-2-Clause)입니다.
+서울 열린데이터광장(서울특별시). 평면 지도는 카카오맵 또는 OpenStreetMap 타일, 입체 지도의 구 경계와 한강은 © OpenStreetMap 기여자(ODbL) 자료입니다.
+라이브러리는 three.js(MIT)와 Leaflet(BSD-2-Clause), 글꼴은 서울남산체(서울특별시)입니다.

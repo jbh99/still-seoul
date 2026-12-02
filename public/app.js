@@ -18,6 +18,7 @@
     stationFilter: '',
     home: readHome(),
     sel: null,
+    view: 'night', // night: 입체 지도, map: 카카오맵(없으면 OpenStreetMap)
     rec: { choice: null, wish: '', loading: false, sent: 0, result: null, error: null },
   };
 
@@ -96,7 +97,22 @@
   }
 
   // ---------- 지도 ----------
-  let mapView = null;
+  let mapView = null; // 평면 지도. 처음 고를 때 만든다
+  let nightView = null; // 입체 지도
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const LEGEND_TIME = [
+    ['open', '노란 기둥: 열려 있음. 높을수록 닫을 때까지 오래 남음'],
+    ['soon', '빨간 기둥: 한 시간 안에 끝남'],
+    ['off', '고리: 끝났거나 아직 시작 전'],
+  ];
+  const LEGEND_YOUTH = [['open', '기둥이 높을수록 지금 20·30대 비율이 높은 동네']];
+  // 입체 지도에 세울 기둥: 높이(0~1, 6시간 남으면 가장 높다)와 이름표에 붙는 말
+  function beam(st) {
+    if (st.kind === 'open') return st.left === Infinity ? { h: 1, endless: true, sub: '24시간' } : { h: clamp(st.left / 360, 0.04, 1), sub: span(st.left) + ' 남음' };
+    if (st.kind === 'later') return { h: 0, sub: hhmm(st.open) + ' 시작' };
+    if (st.kind === 'closed') return { h: 0, sub: st.dayOff ? '쉬는 날' : '끝남' };
+    return { h: 0, sub: '시간 확인' };
+  }
   // 점 모양: 열린 곳은 안내판 색(검정 점, 노랑 테), 곧 끝나는 곳은 빨강, 나머지는 빈 점
   const DOT = {
     open: { radius: 8, color: '#ffd400', weight: 3, fillColor: '#000000', fillOpacity: 1 },
@@ -105,7 +121,8 @@
   };
 
   function leafletView(el) {
-    const map = L.map(el, { zoomControl: true }).setView([37.5665, 126.978], 12);
+    const map = L.map(el, { zoomControl: false }).setView([37.5665, 126.978], 12);
+    L.control.zoom({ position: 'bottomright' }).addTo(map);
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
       attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> 기여자',
@@ -134,6 +151,9 @@
         if (!m) return;
         map.setView(m.getLatLng(), Math.max(map.getZoom(), 15));
         m.openPopup();
+      },
+      relayout() {
+        map.invalidateSize();
       },
     };
   }
@@ -175,6 +195,9 @@
         info.setContent(box(x.p.html));
         info.open(map, x.m);
       },
+      relayout() {
+        map.relayout();
+      },
     };
   }
 
@@ -202,22 +225,74 @@
     });
   }
 
-  async function initMap() {
+  const NOTE_NIGHT = '기둥이나 이름표를 누르면 운영시간과 카카오맵 길찾기가 나옵니다. 끌면 돌아가고, 휠을 굴리면 가까워집니다.';
+  let noteFlat = '';
+  // 평면 지도: 카카오맵 키가 있으면 카카오맵, 없거나 실패하면 OpenStreetMap
+  async function initFlat() {
     const el = $('#map');
     const key = state.config && state.config.kakaoJsKey;
     if (key) {
       try {
         await loadKakao(key);
         mapView = kakaoView(el);
-        $('#mapNote').textContent = '점을 누르면 운영시간과 카카오맵 길찾기가 나옵니다.';
+        noteFlat = '점을 누르면 운영시간과 카카오맵 길찾기가 나옵니다.';
         return;
       } catch (e) {
-        $('#mapNote').textContent = '카카오맵을 불러오지 못해 OpenStreetMap으로 보여 줍니다. 카카오 개발자 사이트에 이 주소가 등록돼 있는지 확인하세요.';
+        noteFlat = '카카오맵을 불러오지 못해 OpenStreetMap으로 보여 줍니다. 카카오 개발자 사이트에 이 주소가 등록돼 있는지 확인하세요.';
       }
     } else {
-      $('#mapNote').textContent = '점을 누르면 운영시간과 카카오맵 길찾기가 나옵니다. 지금 지도는 OpenStreetMap이고, 카카오맵 키를 넣으면 카카오맵으로 바뀝니다.';
+      noteFlat = '점을 누르면 운영시간과 카카오맵 길찾기가 나옵니다. 지금 지도는 OpenStreetMap이고, 카카오맵 키를 넣으면 카카오맵으로 바뀝니다.';
     }
     mapView = leafletView(el);
+  }
+
+  let flatStarted = null;
+  async function setView(view) {
+    state.view = view;
+    document.querySelectorAll('.viewsw button').forEach((b) => b.classList.toggle('on', b.dataset.view === view));
+    $('#night').hidden = view !== 'night';
+    $('#map').hidden = view !== 'map';
+    if (view === 'map') {
+      if (!flatStarted) flatStarted = initFlat();
+      await flatStarted;
+      mapView.relayout();
+      lastPointsKey = '';
+    } else if (nightView) {
+      nightView.relayout();
+    }
+    $('#mapNote').textContent = view === 'night' ? NOTE_NIGHT : noteFlat;
+    render();
+    if (state.sel) focusSelected();
+  }
+
+  async function initMap() {
+    if (state.config && state.config.kakaoJsKey) $('#flatBtn').textContent = '카카오맵';
+    try {
+      const mod = await import('./night3d.js');
+      nightView = await mod.createNightView($('#night'), { onPick: pickFromMap });
+      $('#mapNote').textContent = NOTE_NIGHT;
+    } catch (e) {
+      // 입체 지도를 그리지 못하는 기기에서는 평면 지도만 쓴다
+      console.warn('입체 지도를 열지 못했습니다:', e);
+      document.querySelector('.viewsw').hidden = true;
+      await setView('map');
+    }
+  }
+
+  // 지도에서 고른 곳을 목록에서도 표시한다
+  function pickFromMap(id) {
+    state.sel = id;
+    document.querySelectorAll('.row.sel').forEach((x) => x.classList.remove('sel'));
+    if (!id) return;
+    const row = [...document.querySelectorAll('.row[data-id]')].find((r) => r.dataset.id === id);
+    if (!row) return;
+    row.classList.add('sel');
+    // 목록이 따로 스크롤되는 넓은 화면에서만 그 줄로 옮긴다 (휴대폰에서는 지도가 화면 밖으로 밀리지 않게)
+    if (getComputedStyle($('#list')).overflowY !== 'visible') row.scrollIntoView({ block: 'nearest' });
+  }
+  function focusSelected() {
+    const v = state.view === 'night' ? nightView : mapView;
+    if (v && state.sel) v.focus(state.sel);
   }
 
   const kakaoLink = (title, lat, lng) => `https://map.kakao.com/link/to/${encodeURIComponent(title)},${lat},${lng}`;
@@ -241,9 +316,11 @@
     if (st.kind === 'closed') return st.dayOff ? { big: '쉬는 날', small: '', long: true } : { big: hhmm(st.close), small: '끝남' };
     return { big: '', small: '시간 확인' };
   }
-  function rowHtml({ id, cls = '', cell, title, meta }) {
+  function rowHtml({ id, cls = '', cell, title, meta, bar = null }) {
     const sel = id && state.sel === id ? ' sel' : '';
-    const idAttr = id ? ` data-id="${esc(id)}"` : '';
+    // bar: 남은 시간 막대의 길이(0~1). 입체 지도의 기둥 높이와 같은 값이다.
+    const idAttr = (id ? ` data-id="${esc(id)}"` : '') + (bar !== null ? ` style="--h:${bar.toFixed(3)}"` : '');
+    if (bar !== null) cls += ' bar';
     const big = cell.big ? `<span class="big${cell.long ? ' long' : ''}">${esc(cell.big)}</span>` : '';
     const small = cell.small ? `<span class="small">${esc(cell.small)}</span>` : '';
     return `<div class="row ${cls}${sel}"${idAttr}><div class="t">${big}${small}</div><div><div class="title">${title}</div><div class="meta">${meta}</div></div></div>`;
@@ -309,11 +386,11 @@
         !showRaw && it.subway ? withLines(it.subway) : null,
         showRaw ? `<span class="raw">${esc(it.hours.raw)}</span>` : null,
       ];
-      return rowHtml({ id: it.id, cls: rowClass(it.st), cell: timeCell(it.st), title: esc(it.title), meta: metaHtml(bits) });
+      return rowHtml({ id: it.id, cls: rowClass(it.st), cell: timeCell(it.st), title: esc(it.title), meta: metaHtml(bits), bar: it.st.kind === 'open' ? beam(it.st).h : null });
     });
     const points = items
       .filter((it) => it.lat && it.lng)
-      .map((it) => ({ id: it.id, lat: it.lat, lng: it.lng, title: it.title, tone: tone(it.st), html: popup(it.title, [it.hours.raw, it.addr], it.lat, it.lng) }));
+      .map((it) => ({ id: it.id, lat: it.lat, lng: it.lng, title: it.title, tone: tone(it.st), ...beam(it.st), html: popup(it.title, [it.hours.raw, it.addr], it.lat, it.lng) }));
     return { html, points, lead };
   }
 
@@ -333,11 +410,11 @@
         it.url ? `<a href="${esc(it.url)}" target="_blank" rel="noopener">행사 안내 보기</a>` : null,
         it.hours.raw ? `<span class="raw">${esc(it.hours.raw)}</span>` : null,
       ];
-      return rowHtml({ id: it.id, cls: rowClass(it.st), cell: timeCell(it.st), title: esc(it.title), meta: metaHtml(bits) });
+      return rowHtml({ id: it.id, cls: rowClass(it.st), cell: timeCell(it.st), title: esc(it.title), meta: metaHtml(bits), bar: it.st.kind === 'open' ? beam(it.st).h : null });
     });
     const points = items
       .filter((it) => it.lat && it.lng)
-      .map((it) => ({ id: it.id, lat: it.lat, lng: it.lng, title: it.title, tone: tone(it.st), html: popup(it.title, [it.place, it.hours.raw], it.lat, it.lng) }));
+      .map((it) => ({ id: it.id, lat: it.lat, lng: it.lng, title: it.title, tone: tone(it.st), ...beam(it.st), html: popup(it.title, [it.place, it.hours.raw], it.lat, it.lng) }));
     return { html, points, lead };
   }
 
@@ -367,8 +444,17 @@
     }
     const points = ok
       .filter((r) => r.lat && r.lng)
-      .map((r) => ({ id: r.id, lat: r.lat, lng: r.lng, title: r.name, tone: 'open', html: popup(r.name, [`20·30대 ${r.youth}%, 혼잡도 ${r.congest}`, r.stations.slice(0, 3).join(', ')], r.lat, r.lng) }));
-    return { html, points, lead };
+      .map((r) => ({
+        id: r.id,
+        lat: r.lat,
+        lng: r.lng,
+        title: r.name,
+        tone: 'open',
+        h: clamp(r.youth / 60, 0.05, 1),
+        sub: `20·30대 ${r.youth}%`,
+        html: popup(r.name, [`20·30대 ${r.youth}%, 혼잡도 ${r.congest}`, r.stations.slice(0, 3).join(', ')], r.lat, r.lng),
+      }));
+    return { html, points, lead, legend: LEGEND_YOUTH };
   }
 
   function renderTrains(n) {
@@ -520,7 +606,8 @@
           });
           if (it.lat && it.lng) {
             const line = isArea ? `20·30대 ${it.youth}%, 혼잡도 ${it.congest}` : it.hours.raw;
-            points.push({ id: it.id, lat: it.lat, lng: it.lng, title, tone: isArea ? 'open' : tone(it.st), html: popup(title, [line, p.reason], it.lat, it.lng) });
+            const b = isArea ? { h: clamp(it.youth / 60, 0.05, 1), sub: `20·30대 ${it.youth}%` } : beam(it.st);
+            points.push({ id: it.id, lat: it.lat, lng: it.lng, title, tone: isArea ? 'open' : tone(it.st), ...b, sub: `${points.length + 1}번째, ${b.sub}`, html: popup(title, [line, p.reason], it.lat, it.lng) });
           }
         }
       }
@@ -551,6 +638,7 @@
   }
 
   let lastPointsKey = '';
+  let lastNightKey = '';
   function render() {
     const n = now();
     const out = { spots: renderSpots, areas: renderAreas, events: renderEvents, trains: renderTrains, rec: renderRecommend }[state.tab](n);
@@ -570,11 +658,18 @@
         f.setSelectionRange(at, at);
       }
     }
-    if (mapView && out.points) {
+    if (out.points) {
+      // 평면 지도는 보일 때만, 상태가 바뀐 경우에만 다시 그린다 (볼 때마다 지도가 움직이지 않게)
       const key = state.tab + '|' + out.points.map((p) => p.id + p.tone).join(',');
-      if (key !== lastPointsKey) {
+      if (mapView && state.view === 'map' && key !== lastPointsKey) {
         mapView.set(out.points);
         lastPointsKey = key;
+      }
+      // 입체 지도는 남은 시간이 줄면 기둥도 낮아진다
+      const nightKey = state.tab + '|' + out.points.map((p) => p.id + p.tone + Math.round((p.h || 0) * 60) + (p.sub || '')).join(',');
+      if (nightView && nightKey !== lastNightKey) {
+        nightView.set(out.points, { legend: out.legend || LEGEND_TIME });
+        lastNightKey = nightKey;
       }
     }
   }
@@ -617,7 +712,11 @@
     state.sel = row.dataset.id;
     document.querySelectorAll('.row.sel').forEach((x) => x.classList.remove('sel'));
     row.classList.add('sel');
-    if (mapView) mapView.focus(state.sel);
+    focusSelected();
+  });
+  document.querySelector('.viewsw').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-view]');
+    if (b && b.dataset.view !== state.view) setView(b.dataset.view);
   });
   $('#list').addEventListener('change', (e) => {
     if (e.target.id === 'choice') {
@@ -676,6 +775,13 @@
       state.config = { sample: true, kakaoJsKey: '', lines: ['02호선'] };
     }
     if (state.config.ai) state.rec.choice = state.config.ai.defaultChoice;
+    // 주소 끝에 ?t=22:00 을 붙이면 그 시각의 모습으로 연다 (시연, 화면 갈무리용)
+    const t = new URLSearchParams(location.search).get('t');
+    const tm = t && t.match(/^([01]\d|2[0-3]):([0-5]\d)$/);
+    if (tm) {
+      state.sim = Number(tm[1]) * 60 + Number(tm[2]);
+      $('#sim').value = t;
+    }
     if (state.config.sample) {
       const el = $('#notice');
       el.hidden = false;

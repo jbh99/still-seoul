@@ -3,14 +3,23 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#ffd400">
 <title>아직서울 — 지금 열려 있는 서울의 밤</title>
+<link rel="icon" href="brand/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="vendor/leaflet.css">
 <link rel="stylesheet" href="style.css">
+<script type="importmap">
+{ "imports": { "three": "./vendor/three/three.module.min.js", "three/addons/controls/OrbitControls.js": "./vendor/three/OrbitControls.js" } }
+</script>
 </head>
 <body>
 <header class="sign">
+  <div class="sign-body">
   <div class="sign-top">
-    <h1>아직서울</h1>
+    <h1 class="brand">
+      <svg class="mark" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="22"/><path d="M24 24 L7 24 A17 17 0 0 1 32.5 9.28 Z"/></svg>
+      <span>아직서울</span><span class="en">Still Seoul</span>
+    </h1>
     <div class="sim">
       <label for="sim">다른 시각으로 보기</label>
       <input id="sim" type="time" step="600">
@@ -20,6 +29,8 @@
   </div>
   <p class="now"><span id="clock">--:--</span><span id="clockNote"></span></p>
   <p id="lead" class="lead"></p>
+  </div>
+  <div class="sign-photo"><img src="brand/seoul-night.jpg" alt="밤의 서울 전경"></div>
 </header>
 
 <p id="home" class="strip home" hidden></p>
@@ -36,7 +47,14 @@
     <div id="list" class="list" aria-live="polite"></div>
   </section>
   <section class="mapwrap">
-    <div id="map"></div>
+    <div class="stage">
+      <div id="night" class="night"></div>
+      <div id="map" hidden></div>
+      <div class="viewsw" role="group" aria-label="지도 종류">
+        <button type="button" data-view="night" class="on">입체</button>
+        <button type="button" data-view="map" id="flatBtn">지도</button>
+      </div>
+    </div>
     <p id="mapNote" class="mapnote"></p>
   </section>
 </main>
@@ -45,6 +63,8 @@
 <footer>
   자료는 서울 열린데이터광장(서울특별시)의 야경명소 정보, 문화행사 정보, 실시간 도시데이터, 서울교통공사 첫차·막차 정보입니다.
   운영시간은 원문 문장에서 읽어 낸 값이라 실제와 다를 수 있습니다.
+  입체 지도의 구 경계와 한강은 © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> 기여자 자료입니다.
+  위쪽 사진은 실제 촬영본이 아니라 AI로 만든 이미지입니다.
 </footer>
 
 <script src="vendor/leaflet.js"></script>
