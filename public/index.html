@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>아직서울 — 지금 열려 있는 서울의 밤</title>
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <h1>아직서울</h1>
+    <span class="en">Still Seoul</span>
+  </div>
+  <div class="clock">
+    <span class="label">기준 시각</span>
+    <strong id="clock">--:--</strong>
+    <span id="clockNote" class="label"></span>
+  </div>
+  <div class="sim">
+    <label for="sim">시각 바꿔 보기</label>
+    <input id="sim" type="time" step="600">
+    <button id="simNight" type="button">밤 10시</button>
+    <button id="simReset" type="button">현재 시각</button>
+  </div>
+</header>
+
+<p id="notice" class="notice" hidden></p>
+<p id="home" class="home" hidden></p>
+
+<main>
+  <section class="panel">
+    <nav class="tabs" aria-label="보기 선택">
+      <button type="button" data-tab="spots" class="on">열려 있는 곳</button>
+      <button type="button" data-tab="areas">청년이 모인 동네</button>
+      <button type="button" data-tab="events">오늘 행사</button>
+      <button type="button" data-tab="trains">막차</button>
+    </nav>
+    <div id="list" class="list" aria-live="polite"></div>
+  </section>
+  <section class="mapwrap">
+    <div id="map"></div>
+    <p id="mapNote" class="mapnote"></p>
+  </section>
+</main>
+
+<footer>
+  자료: 서울 열린데이터광장(서울특별시) — 서울시 야경명소 정보, 서울시 문화행사 정보, 서울시 실시간 도시데이터, 서울교통공사 호선별 첫차·막차 정보.
+  운영시간은 원문 문장에서 읽어 낸 값이라 실제와 다를 수 있습니다.
+</footer>
+
+<script src="vendor/leaflet.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

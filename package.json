@@ -1,0 +1,14 @@
+{
+  "name": "still-seoul",
+  "version": "0.1.0",
+  "private": true,
+  "description": "아직서울 — 밤 9시 이후 지금 열려 있는 곳을 남은 시간과 함께 보여 주는 서울 야간 지도 (2026 서울 야간경제 활성화 해커톤 초안)",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
