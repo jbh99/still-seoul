@@ -5,11 +5,14 @@
 
 ## 실행
 
-Node 18 이상만 있으면 됩니다. 설치할 패키지는 없습니다.
+Node 18 이상이 필요합니다.
 
 ```
+npm install
 node server.mjs
 ```
+
+`npm install` 은 추천 기능이 쓰는 Claude SDK를 받습니다. 건너뛰어도 추천을 뺀 나머지 화면은 동작합니다.
 
 브라우저에서 http://127.0.0.1:8797 을 엽니다.
 
@@ -22,6 +25,15 @@ node server.mjs
 |---|---|---|
 | `SEOUL_API_KEY` | data.seoul.go.kr 인증키 신청 | 샘플 키로 동작 |
 | `KAKAO_JS_KEY` | developers.kakao.com 앱의 JavaScript 키. Web 플랫폼에 `http://127.0.0.1:8797` 등록 필요 | OpenStreetMap 지도로 표시 |
+| `ANTHROPIC_API_KEY` | platform.claude.com 의 API Keys | 추천 받기 버튼이 꺼짐 |
+
+Windows에서는 `dev\set_keys.ps1` 을 실행하면 키를 가린 채 붙여넣는 창이 뜨고, 확인한 뒤 `.env` 에 저장합니다.
+
+```
+powershell -ExecutionPolicy Bypass -File dev\set_keys.ps1
+```
+
+키를 바꾼 뒤에는 서버를 다시 켜야 반영됩니다.
 
 ## 지금 되는 것
 
@@ -31,6 +43,20 @@ node server.mjs
 | 청년이 모인 동네 | 서울시 실시간 도시데이터 (OA-21285) | 20·30대 비율, 혼잡도, 22시 예측 인구, 음식·음료 가맹점 수 |
 | 오늘 행사 | 서울시 문화행사 정보 (OA-15486) | 오늘 날짜 행사와 진행 여부 |
 | 막차 | 서울교통공사 호선별 첫차·막차 정보 (OA-15492) | 역별 막차 시각과 남은 시간. "내 막차"로 지정하면 위에 계속 표시 |
+| 추천 | 위 자료 + Claude API | 지금 열린 곳·행사·동네와 내 막차를 Claude에게 보내 오늘 밤 동선을 최대 3곳 추천받음 |
+
+### 추천에서 고를 수 있는 모델
+
+| 선택 | 모델 | 추론 강도 |
+|---|---|---|
+| Opus 5.5 high (기본) | `claude-opus-5-5` | high |
+| Opus 5.5 medium | `claude-opus-5-5` | medium |
+| Opus 5.5 low | `claude-opus-5-5` | low |
+| Sonnet 5.5 medium | `claude-sonnet-5-5` | medium |
+| Sonnet 5.5 low | `claude-sonnet-5-5` | low |
+
+Claude는 화면이 보낸 후보 목록 안에서만 고르고, 답은 JSON 스키마로 받아 목록과 지도에 연결합니다.
+요청마다 Claude API 요금이 듭니다. 안전 분류기가 요청을 거절하면 Anthropic이 권장하는 대체 모델로 다시 시도하도록 켜 두었습니다(`fallbacks: "default"`).
 
 기준 시각은 항상 한국 시각이며, 위쪽 "시각 바꿔 보기"로 밤 시간대를 낮에도 확인할 수 있습니다.
 지도의 "카카오맵 길찾기" 링크는 키 없이도 열립니다.
@@ -44,7 +70,8 @@ node server.mjs
 ## 아직 안 된 것
 
 - 카카오맵 지도 표시는 코드만 있고 실제 키로 확인하지 못했습니다.
-- 막차까지의 코스 자동 구성, 방문 인증, "밤 카드" 공유, 영문판은 없습니다.
+- 방문 인증, "밤 카드" 공유, 영문판은 없습니다.
+- 추천은 장소 사이 이동 시간을 계산하지 않습니다(이동 경로 자료를 아직 붙이지 않음).
 - 공휴일은 평일로 계산합니다.
 - 운영시간은 자유 문장에서 읽어 낸 값이라 틀릴 수 있어, 읽지 못한 곳은 원문을 그대로 보여 줍니다.
 
@@ -53,6 +80,8 @@ node server.mjs
 ```
 server.mjs        서울 API를 대신 불러 주는 서버 (인증키는 서버에만 둠)
 lib/hours.mjs     운영시간 문장 → 시작·종료 시각
+lib/recommend.mjs Claude API 추천 (모델·추론 강도 목록, 프롬프트, 답 형식)
+dev/set_keys.ps1  인증키 입력 창 (Windows)
 public/           화면 (index.html, app.js, style.css, vendor/leaflet)
 test/             운영시간 읽기 테스트 (node --test)
 ```

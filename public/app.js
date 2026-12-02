@@ -18,6 +18,7 @@
     stationFilter: '',
     home: readHome(),
     sel: null,
+    rec: { choice: null, wish: '', loading: false, sent: 0, result: null, error: null },
   };
 
   function readHome() {
@@ -283,12 +284,18 @@
     return null;
   }
 
+  // 탭과 추천이 함께 쓰는 목록. id는 받아 온 순서로 붙여 정렬해도 바뀌지 않는다.
+  const spotItems = (n) => (state.data.spots ? state.data.spots.rows.map((r, i) => ({ ...r, id: 's' + i, st: status(r.hours, n) })) : []);
+  const eventItems = (n) => (state.data.events ? state.data.events.rows.map((r, i) => ({ ...r, id: 'e' + i, st: status(r.hours, n) })) : []);
+  const areaItems = () =>
+    state.data.areas ? state.data.areas.rows.map((r, i) => ({ ...r, id: 'a' + i, youth: r.ok ? Math.round(((r.rate20 || 0) + (r.rate30 || 0)) * 10) / 10 : -1 })) : [];
+
   // ---------- 탭별 화면: { html, points, lead } ----------
   function renderSpots(n) {
     const wait = waiting('spots');
     if (wait) return { html: wait, points: [], lead: '' };
     const d = state.data.spots;
-    const items = sortByStatus(d.rows.map((r, i) => ({ ...r, id: 's' + i, st: status(r.hours, n) })));
+    const items = sortByStatus(spotItems(n));
     const open = items.filter((it) => it.st.kind === 'open');
     const soonest = open.find((it) => it.st.left !== Infinity);
     let lead = open.length ? `야경명소 ${items.length}곳 가운데 <b>${open.length}곳</b>이 지금 열려 있습니다.` : '지금 열려 있는 야경명소가 없습니다. 아래에서 다시 여는 시각을 확인하세요.';
@@ -315,7 +322,7 @@
     if (wait) return { html: wait, points: [], lead: '' };
     const d = state.data.events;
     if (!d.rows.length) return { html: '<p class="msg">오늘 날짜로 등록된 행사가 없습니다.</p>', points: [], lead: '오늘 날짜로 등록된 문화행사가 없습니다.' };
-    const items = sortByStatus(d.rows.map((r, i) => ({ ...r, id: 'e' + i, st: status(r.hours, n) })));
+    const items = sortByStatus(eventItems(n));
     const open = items.filter((it) => it.st.kind === 'open').length;
     const lead = open ? `오늘 문화행사 ${items.length}건 가운데 <b>${open}건</b>이 지금 진행 중입니다.` : `오늘 문화행사 ${items.length}건 가운데 지금 진행 중인 것은 없습니다.`;
     const html = groupedHtml(items, GROUP_EVENT, '건', (it) => {
@@ -339,7 +346,7 @@
   function renderAreas() {
     const wait = waiting('areas');
     if (wait) return { html: wait, points: [], lead: '' };
-    const rows = state.data.areas.rows.map((r, i) => ({ ...r, id: 'a' + i, youth: r.ok ? Math.round(((r.rate20 || 0) + (r.rate30 || 0)) * 10) / 10 : -1 }));
+    const rows = areaItems();
     rows.sort((a, b) => b.youth - a.youth);
     const ok = rows.filter((r) => r.ok);
     const lead = ok.length ? `지금 20·30대 비율이 가장 높은 곳은 ${esc(ok[0].name)}, <b>${ok[0].youth}%</b>입니다.` : '실시간 인구 자료를 받지 못했습니다.';
@@ -391,6 +398,140 @@
     return { html, points: null, lead };
   }
 
+  // ---------- 추천 (Claude API) ----------
+  const STATUS_WORD = { open: '열려 있음', later: '아직 시작 전', unknown: '시간 모름' };
+  const MAX_SEND = 80; // 서버가 받는 후보 수
+  const clip = (s, len) => (s && s.length > len ? s.slice(0, len - 1) + '…' : s);
+
+  // Claude에게 보낼 후보: 끝난 곳은 빼고, 지금 상태와 남은 시간을 붙인다
+  function candidates(n) {
+    const timed = (it, kind, extra) => {
+      const c = { id: it.id, kind, title: it.title, status: STATUS_WORD[it.st.kind], free: it.free, hours_text: clip(it.hours.raw, 300), ...extra };
+      if (it.st.kind === 'open') {
+        if (it.st.left === Infinity) c.status = '24시간 열려 있음';
+        else {
+          c.minutes_left = it.st.left;
+          c.closes_at = hhmm(it.st.close);
+        }
+      }
+      if (it.st.kind === 'later') c.opens_at = hhmm(it.st.open);
+      return c;
+    };
+    const alive = (items) => sortByStatus(items.filter((it) => it.st.kind !== 'closed'));
+    const spots = alive(spotItems(n)).map((it) => timed(it, '야경명소', { near: clip(it.subway, 200), place: it.addr }));
+    const areas = areaItems()
+      .filter((r) => r.ok)
+      .map((r) => {
+        const f22 = r.forecast.find((f) => /22:00$/.test(f.time));
+        return {
+          id: r.id,
+          kind: '동네',
+          title: r.name,
+          status: '실시간 인구 자료 있음',
+          youth_pct: r.youth,
+          congestion: r.congest,
+          people_now: `${man(r.popMin)}~${man(r.popMax)}명`,
+          forecast_22: f22 ? `${man(f22.min)}~${man(f22.max)}명, ${f22.level}` : undefined,
+          near: r.stations.slice(0, 3).join(', '),
+        };
+      });
+    const events = alive(eventItems(n)).map((it) => timed(it, '문화행사', { place: [it.place, it.gu].filter(Boolean).join(', ') }));
+    // 행사가 많은 날은 진행 중·곧 시작하는 순으로 자리가 남는 만큼만 보낸다
+    return [...spots, ...areas, ...events].slice(0, MAX_SEND);
+  }
+
+  async function ask() {
+    const rec = state.rec;
+    if (rec.loading) return;
+    const n = now();
+    const list = candidates(n);
+    const left = state.home ? state.home.last - n.nightMin : 0;
+    rec.loading = true;
+    rec.error = null;
+    rec.sent = list.length;
+    render();
+    try {
+      const res = await fetch('/api/recommend', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          choice: rec.choice,
+          wish: rec.wish,
+          clock: hhmm(n.min),
+          dow: DOW[n.dow],
+          simulated: n.simulated,
+          home: left > 0 ? { station: state.home.station, to: state.home.to, last: hhmm(state.home.last), minutes_left: left } : null,
+          candidates: list,
+        }),
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || '추천을 받지 못했습니다');
+      rec.result = { ...body, clock: hhmm(n.min) };
+    } catch (e) {
+      rec.error = e.message;
+      rec.result = null;
+    }
+    rec.loading = false;
+    render();
+  }
+
+  function renderRecommend(n) {
+    const rec = state.rec;
+    const ai = state.config && state.config.ai;
+    const ready = Boolean(ai && ai.ready);
+    const loaded = ['spots', 'events', 'areas'].every((k) => state.data[k] || state.error[k]);
+    const options = (ai ? ai.choices : []).map((c) => `<option value="${esc(c.id)}"${c.id === rec.choice ? ' selected' : ''}>${esc(c.label)}</option>`).join('');
+    let html =
+      '<div class="ask"><label for="wish">어떤 밤을 보내고 싶으세요?</label>' +
+      `<input id="wish" type="text" maxlength="200" value="${esc(rec.wish)}" placeholder="예: 조용히 걷고 싶어요. 비워 두셔도 됩니다." autocomplete="off">` +
+      `<div class="askrow"><select id="choice" aria-label="모델과 추론 강도">${options}</select>` +
+      `<button type="button" id="askBtn" class="go"${!ready || !loaded || rec.loading ? ' disabled' : ''}>${rec.loading ? '고르는 중' : '추천 받기'}</button></div>` +
+      '<p class="hint">high 쪽이 더 꼼꼼하게 고르지만 더 느리고 비용이 더 듭니다.</p></div>';
+    let lead = '지금 열려 있는 곳과 막차 시각을 보고 Claude가 오늘 밤 동선을 골라 드립니다.';
+    const points = [];
+
+    if (!ready) {
+      lead = 'Claude API 키를 넣으면 오늘 밤 동선을 추천받을 수 있습니다.';
+      html += '<p class="msg">.env 파일에 Claude API 키(ANTHROPIC_API_KEY)를 넣고 서버를 다시 켜면 추천 받기 버튼이 켜집니다.</p>';
+    } else if (rec.loading) {
+      html += `<p class="msg">Claude가 후보 ${rec.sent}곳을 살펴보고 있습니다. high는 30초 넘게 걸릴 수 있습니다.</p>`;
+    } else if (rec.error) {
+      html += `<p class="msg err">${esc(rec.error)}</p>`;
+    } else if (rec.result) {
+      const r = rec.result;
+      if (r.summary) lead = esc(r.summary);
+      const byId = new Map([...spotItems(n), ...eventItems(n), ...areaItems()].map((it) => [it.id, it]));
+      const picks = r.picks.map((p) => ({ ...p, it: byId.get(p.id) })).filter((p) => p.it);
+      if (!picks.length) {
+        html += '<p class="msg">지금 조건으로는 고를 만한 곳이 없었습니다. 시각이나 바람을 바꿔 다시 받아 보세요.</p>';
+      } else {
+        html += `<div class="group">추천 순서<span>${picks.length}곳, ${esc(r.clock)} 기준</span></div>`;
+        for (const p of picks) {
+          const it = p.it;
+          const isArea = it.id[0] === 'a';
+          const title = isArea ? it.name : it.title;
+          const meta = metaHtml([esc(p.reason), p.stay_minutes ? `<span class="raw">${esc(`머무는 시간 약 ${span(p.stay_minutes)}`)}</span>` : null]);
+          html += rowHtml({
+            id: it.id,
+            cls: isArea ? '' : rowClass(it.st),
+            cell: isArea ? { big: it.youth + '%', small: '20·30대' } : timeCell(it.st),
+            title: esc(title),
+            meta,
+          });
+          if (it.lat && it.lng) {
+            const line = isArea ? `20·30대 ${it.youth}%, 혼잡도 ${it.congest}` : it.hours.raw;
+            points.push({ id: it.id, lat: it.lat, lng: it.lng, title, tone: isArea ? 'open' : tone(it.st), html: popup(title, [line, p.reason], it.lat, it.lng) });
+          }
+        }
+      }
+      if (r.note) html += `<p class="msg">${esc(r.note)}</p>`;
+      const asked = r.choice.startsWith('opus') ? 'claude-opus-5-5' : 'claude-sonnet-5-5';
+      const served = r.servedBy && !r.servedBy.startsWith(asked) ? `, 대체 모델 ${r.servedBy}이 답함` : '';
+      html += `<p class="msg by">${esc(r.label + served)}, ${r.seconds}초 걸림</p>`;
+    }
+    return { html, points, lead };
+  }
+
   function renderSign(n, lead) {
     $('#clock').textContent = hhmm(n.min);
     $('#clockNote').textContent = `${DOW[n.dow]}요일, ${n.simulated ? '바꿔 본 시각' : '지금'}`;
@@ -412,18 +553,22 @@
   let lastPointsKey = '';
   function render() {
     const n = now();
-    const out = { spots: renderSpots, areas: renderAreas, events: renderEvents, trains: renderTrains }[state.tab](n);
+    const out = { spots: renderSpots, areas: renderAreas, events: renderEvents, trains: renderTrains, rec: renderRecommend }[state.tab](n);
     renderSign(n, out.lead);
-    // 막차 탭에서 입력 중인 검색어의 커서를 지키며 목록을 갈아 끼운다
+    // 입력 중인 칸(역 이름, 바람)의 커서를 지키며 목록을 갈아 끼운다
     const list = $('#list');
-    const typing = document.activeElement && document.activeElement.id === 'stationFilter';
+    const active = document.activeElement;
+    const typing = active && ['stationFilter', 'wish'].includes(active.id) ? { id: active.id, at: active.selectionStart } : null;
     const scroll = list.scrollTop;
     list.innerHTML = out.html;
     list.scrollTop = scroll;
     if (typing) {
-      const f = $('#stationFilter');
-      f.focus();
-      f.setSelectionRange(f.value.length, f.value.length);
+      const f = document.getElementById(typing.id);
+      if (f) {
+        f.focus();
+        const at = typing.at ?? f.value.length;
+        f.setSelectionRange(at, at);
+      }
     }
     if (mapView && out.points) {
       const key = state.tab + '|' + out.points.map((p) => p.id + p.tone).join(',');
@@ -440,6 +585,7 @@
     if (tab === 'events' && !state.data.events) load('events', '/api/events');
     if (tab === 'areas' && !state.data.areas) load('areas', '/api/areas');
     if (tab === 'trains' && !state.data.trains) load('trains', '/api/lasttrain?line=' + encodeURIComponent(state.line));
+    if (tab === 'rec') ['spots', 'events', 'areas'].forEach(loadTab); // 추천은 세 자료를 모두 본다
   }
 
   document.querySelector('.tabs').addEventListener('click', (e) => {
@@ -454,6 +600,10 @@
   });
 
   $('#list').addEventListener('click', (e) => {
+    if (e.target.id === 'askBtn') {
+      ask();
+      return;
+    }
     const set = e.target.closest('.setbtn');
     if (set) {
       state.home = JSON.parse(set.dataset.home);
@@ -470,6 +620,10 @@
     if (mapView) mapView.focus(state.sel);
   });
   $('#list').addEventListener('change', (e) => {
+    if (e.target.id === 'choice') {
+      state.rec.choice = e.target.value;
+      return;
+    }
     if (e.target.id === 'line') {
       state.line = e.target.value;
       delete state.data.trains;
@@ -481,6 +635,13 @@
     if (e.target.id === 'stationFilter') {
       state.stationFilter = e.target.value.trim();
       render();
+    }
+    if (e.target.id === 'wish') state.rec.wish = e.target.value; // 다시 그리지 않고 값만 기억한다
+  });
+  $('#list').addEventListener('keydown', (e) => {
+    if (e.target.id === 'wish' && e.key === 'Enter' && !e.isComposing) {
+      const btn = $('#askBtn');
+      if (btn && !btn.disabled) ask();
     }
   });
   $('#home').addEventListener('click', (e) => {
@@ -514,6 +675,7 @@
     } catch {
       state.config = { sample: true, kakaoJsKey: '', lines: ['02호선'] };
     }
+    if (state.config.ai) state.rec.choice = state.config.ai.defaultChoice;
     if (state.config.sample) {
       const el = $('#notice');
       el.hidden = false;

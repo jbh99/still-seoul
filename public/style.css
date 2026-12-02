@@ -169,7 +169,35 @@ main { flex: 1; min-height: 0; display: flex; }
 }
 .tools input { flex: 1; min-width: 0; }
 
+/* 추천 받기 */
+.ask { padding: 14px 20px 12px; border-bottom: 1px solid var(--rule); }
+.ask label { display: block; font-weight: 700; margin-bottom: 6px; }
+.ask input, .ask select {
+  height: 38px;
+  padding: 0 10px;
+  background: var(--paper);
+  border: 1.5px solid var(--ink);
+  border-radius: 4px;
+}
+.ask input { width: 100%; }
+.askrow { display: flex; gap: 8px; margin-top: 8px; }
+.askrow select { flex: 1; min-width: 0; }
+.go {
+  height: 38px;
+  padding: 0 18px;
+  background: var(--ink);
+  color: var(--paper);
+  border: 1.5px solid var(--ink);
+  border-radius: 4px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.go:hover { background: var(--paper); color: var(--ink); }
+.go:disabled { background: var(--wall); color: var(--sub); border-color: var(--rule); cursor: default; }
+.hint { margin: 8px 0 0; font-size: 12.5px; color: var(--sub); }
+
 .msg { margin: 0; padding: 18px 20px; color: var(--sub); }
+.msg.by { padding-top: 0; font-size: 12.5px; }
 .msg.err { color: var(--urgent); }
 
 /* ---------- 지도 ---------- */
@@ -199,6 +227,7 @@ footer { padding: 8px 20px; border-top: 1px solid var(--rule); color: var(--sub)
   .mapwrap { flex: none; height: 210px; border-bottom: 1px solid var(--rule); }
   #map { min-height: 0; }
   .mapnote { display: none; }
-  .strip, .group, .row, .tools, .msg, footer { padding-left: 16px; padding-right: 16px; }
+  .strip, .group, .row, .tools, .ask, .msg, footer { padding-left: 16px; padding-right: 16px; }
+  .tabs button { font-size: 14px; }
   .row { grid-template-columns: 76px minmax(0, 1fr); column-gap: 14px; }
 }

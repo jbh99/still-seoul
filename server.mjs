@@ -6,6 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseHours } from './lib/hours.mjs';
+import { recommend, hasKey, CHOICES, DEFAULT_CHOICE, RecommendError } from './lib/recommend.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'public');
@@ -232,11 +233,46 @@ function send(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-async function api(url, res) {
+// 요청 본문(JSON)을 읽는다. 추천 요청은 후보 목록이 실려 오므로 크기를 제한한다.
+function readJson(req, limit = 200 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) {
+        reject(new RecommendError(413, '요청이 너무 큽니다.'));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+      } catch {
+        reject(new RecommendError(400, '요청 형식이 맞지 않습니다.'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+async function api(url, req, res) {
   const now = kstNow();
+  if (url.pathname === '/api/recommend') {
+    if (req.method !== 'POST') return send(res, 405, { error: 'POST로 요청하세요' });
+    return send(res, 200, await recommend(await readJson(req)));
+  }
   switch (url.pathname) {
     case '/api/config':
-      return send(res, 200, { sample: IS_SAMPLE, kakaoJsKey: KAKAO_JS_KEY, lines: LINES, now });
+      return send(res, 200, {
+        sample: IS_SAMPLE,
+        kakaoJsKey: KAKAO_JS_KEY,
+        lines: LINES,
+        now,
+        ai: { ready: hasKey(), choices: CHOICES.map(({ id, label }) => ({ id, label })), defaultChoice: DEFAULT_CHOICE },
+      });
     case '/api/spots':
       return send(res, 200, await getSpots());
     case '/api/events': {
@@ -260,7 +296,7 @@ async function api(url, res) {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   try {
-    if (url.pathname.startsWith('/api/')) return await api(url, res);
+    if (url.pathname.startsWith('/api/')) return await api(url, req, res);
     const rel = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname.slice(1));
     const file = path.normalize(path.join(PUBLIC, rel));
     if (!file.startsWith(PUBLIC + path.sep)) return send(res, 403, { error: '접근할 수 없습니다' });
@@ -269,10 +305,11 @@ const server = http.createServer(async (req, res) => {
     res.end(buf);
   } catch (e) {
     if (e.code === 'ENOENT' || e.code === 'EISDIR') return send(res, 404, { error: '없는 주소입니다' });
+    if (e instanceof RecommendError) return send(res, e.status, { error: e.message });
     send(res, 502, { error: e.message || '오류가 났습니다' });
   }
 });
 
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`아직서울 초안: http://127.0.0.1:${PORT}  (서울 API 키: ${IS_SAMPLE ? '샘플' : '인증키'}, 카카오맵 키: ${KAKAO_JS_KEY ? '있음' : '없음'})`);
+  console.log(`아직서울 초안: http://127.0.0.1:${PORT}  (서울 API 키: ${IS_SAMPLE ? '샘플' : '인증키'}, 카카오맵 키: ${KAKAO_JS_KEY ? '있음' : '없음'}, Claude 키: ${hasKey() ? '있음' : '없음'})`);
 });
