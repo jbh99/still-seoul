@@ -1,0 +1,7 @@
+# Netlify 배포 설정. 화면은 public/ 그대로, /api/* 는 netlify/functions/api.mjs 가 받는다.
+[build]
+  publish = "public"
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"

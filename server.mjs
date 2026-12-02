@@ -5,6 +5,7 @@ import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { Readable } from 'node:stream';
 import { parseHours } from './lib/hours.mjs';
 import { recommend, hasKey, CHOICES, DEFAULT_CHOICE, RecommendError } from './lib/recommend.mjs';
 
@@ -23,6 +24,7 @@ if (existsSync(envFile)) {
 const SEOUL_KEY = process.env.SEOUL_API_KEY || 'sample';
 const IS_SAMPLE = SEOUL_KEY === 'sample';
 const KAKAO_JS_KEY = process.env.KAKAO_JS_KEY || '';
+const METRO_KEY = process.env.SEOUL_METRO_KEY || ''; // 실시간 지하철 인증키(일반 인증키와 따로 발급)
 const PORT = Number(process.env.PORT || 8797);
 
 // 실시간 도시데이터 121개 장소 가운데 청년 야간 상권 위주로 고른 곳.
@@ -206,7 +208,14 @@ function hhmmssToMin(s) {
 }
 
 async function getLastTrains(line, dayType) {
-  return cached(`train:${line}:${dayType}`, 6 * 3600 * 1000, async () => {
+  const key = `train:${line}:${dayType}`;
+  const data = await lastTrainsCached(key, line, dayType);
+  // 원본이 가끔 한 호선을 통째로 "자료 없음"으로 돌려준다. 빈 결과는 보관하지 않고 다음에 다시 묻는다.
+  if (!data.rows.length) cache.delete(key);
+  return data;
+}
+function lastTrainsCached(key, line, dayType) {
+  return cached(key, 6 * 3600 * 1000, async () => {
     const rows = [];
     let total = 0;
     for (const dir of ['1', '2']) {
@@ -215,13 +224,51 @@ async function getLastTrains(line, dayType) {
         const data = body.SearchFirstAndLastTrainbyLineServiceNew;
         total += data.list_total_count;
         for (const r of data.row) {
-          rows.push({ station: r.STTN, dir: r.UPLN_DNLN, last: hhmmssToMin(r.LSTTM_HRM), from: r.LSTTM_DPTRE_STTN, to: r.LSTTM_ARVL_STTN });
+          rows.push({ station: r.STTN, dir: r.UPLN_DNLN, last: hhmmssToMin(r.LSTTM_HRM), from: r.LSTTM_DPTRE_STTN, to: r.LSTTM_ARVL_STTN, first: hhmmssToMin(r.FSTT_HRM), firstTo: r.FSTT_ARVL_STTN });
         }
       } catch (e) {
         if (e.code !== 'INFO-200') throw e;
       }
     }
     return { total, rows };
+  });
+}
+
+// ---------- 실시간 지하철 도착 (OA-12764 realtimeStationArrival) ----------
+// 역 이름으로 지금 들어오는 열차를 받는다. 일반 인증키와 다른 "실시간 지하철 인증키"가 필요하다.
+// 실시간 자료에서 괄호 이름까지 붙여야 조회되는 역
+const ARRIVAL_NAMES = { 어린이대공원: '어린이대공원(세종대)', 총신대입구: '총신대입구(이수)', 숭실대입구: '숭실대입구(살피재)', 군자: '군자(능동)', 천호: '천호(풍납토성)', 굽은다리: '굽은다리(강동구민회관앞)', 몽촌토성: '몽촌토성(평화의문)', 서울대입구: '서울대입구(관악구청)', 월드컵경기장: '월드컵경기장(성산)', 광화문: '광화문(세종문화회관)', 안국: '안국', 응암: '응암순환(상선)' };
+async function getArrivals(station, lineNo) {
+  if (!METRO_KEY) return { ready: false, rows: [] };
+  return cached(`arr:${station}:${lineNo}`, 15 * 1000, async () => {
+    // 역 이름 표기가 자료마다 달라("어린이대공원(세종대)" / "어린이대공원") 받은 이름과 괄호를 뗀 이름을 차례로 물어본다
+    const bare = station.replace(/\(.*?\)/g, '').trim();
+    const names = [...new Set([station, bare, ARRIVAL_NAMES[bare]])].filter(Boolean);
+    let list = [];
+    for (const name of names) {
+      const url = `http://swopenapi.seoul.go.kr/api/subway/${METRO_KEY}/json/realtimeStationArrival/0/20/${encodeURIComponent(name)}`;
+      let body;
+      try {
+        body = await (await fetch(url, { signal: AbortSignal.timeout(15000) })).json();
+      } catch {
+        throw new Error('실시간 지하철 정보에 연결하지 못했습니다');
+      }
+      list = Array.isArray(body.realtimeArrivalList) ? body.realtimeArrivalList : [];
+      if (list.length) break;
+    }
+    const rows = list
+      .filter((r) => !lineNo || String(r.subwayId) === String(1000 + lineNo))
+      .map((r) => ({
+        dir: r.updnLine,
+        to: r.bstatnNm,
+        heading: r.trainLineNm,
+        secs: num(r.barvlDt),
+        msg: r.arvlMsg2,
+        at: r.arvlMsg3,
+        lastCar: String(r.lstcarAt) === '1',
+        received: r.recptnDt,
+      }));
+    return { ready: true, rows };
   });
 }
 
@@ -258,10 +305,22 @@ function readJson(req, limit = 200 * 1024) {
   });
 }
 
-async function api(url, req, res) {
+// 추천은 요금이 드는 호출이라, 공개된 주소에서 남용되지 않게 한 시간에 받는 횟수를 막아 둔다
+const REC_PER_HOUR = Number(process.env.REC_PER_HOUR || 30);
+const recLog = [];
+function allowRecommend() {
+  const t = Date.now();
+  while (recLog.length && t - recLog[0] > 3600 * 1000) recLog.shift();
+  if (recLog.length >= REC_PER_HOUR) return false;
+  recLog.push(t);
+  return true;
+}
+
+export async function api(url, req, res) {
   const now = kstNow();
   if (url.pathname === '/api/recommend') {
     if (req.method !== 'POST') return send(res, 405, { error: 'POST로 요청하세요' });
+    if (!allowRecommend()) return send(res, 429, { error: '추천 요청이 몰려 잠시 쉬고 있습니다. 조금 뒤에 다시 눌러 주세요.' });
     return send(res, 200, await recommend(await readJson(req)));
   }
   switch (url.pathname) {
@@ -269,6 +328,7 @@ async function api(url, req, res) {
       return send(res, 200, {
         sample: IS_SAMPLE,
         kakaoJsKey: KAKAO_JS_KEY,
+        metro: Boolean(METRO_KEY),
         lines: LINES,
         now,
         ai: { ready: hasKey(), choices: CHOICES.map(({ id, label }) => ({ id, label })), defaultChoice: DEFAULT_CHOICE },
@@ -287,6 +347,12 @@ async function api(url, req, res) {
       // 요일 구분: 1 평일, 2 토요일, 3 휴일·일요일 (공휴일 판별은 초안에서 하지 않음)
       const dayType = ['1', '2', '3'].includes(q) ? q : now.dow === 0 ? '3' : now.dow === 6 ? '2' : '1';
       return send(res, 200, { line, dayType, ...(await getLastTrains(line, dayType)) });
+    }
+    case '/api/arrivals': {
+      const station = String(url.searchParams.get('station') || '').trim().slice(0, 30);
+      const lineNo = Number(url.searchParams.get('line')) || 0;
+      if (!station) return send(res, 400, { error: '역 이름이 없습니다' });
+      return send(res, 200, { station, line: lineNo, ...(await getArrivals(station, lineNo)) });
     }
     default:
       return send(res, 404, { error: '없는 주소입니다' });
@@ -310,6 +376,32 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`아직서울 초안: http://127.0.0.1:${PORT}  (서울 API 키: ${IS_SAMPLE ? '샘플' : '인증키'}, 카카오맵 키: ${KAKAO_JS_KEY ? '있음' : '없음'}, Claude 키: ${hasKey() ? '있음' : '없음'})`);
-});
+// 서버리스(Netlify Functions)에서 쓰는 입구: 주소·메서드·본문을 받아 { status, body } 를 돌려준다
+export async function handleApi(pathAndQuery, method = 'GET', bodyText = '') {
+  const url = new URL(pathAndQuery, 'http://localhost');
+  const out = { status: 200, body: '' };
+  const res = {
+    writeHead(status) {
+      out.status = status;
+    },
+    end(body) {
+      out.body = body;
+    },
+  };
+  const req = Readable.from(bodyText ? [Buffer.from(bodyText, 'utf8')] : []);
+  req.method = method;
+  try {
+    await api(url, req, res);
+  } catch (e) {
+    if (e instanceof RecommendError) send(res, e.status, { error: e.message });
+    else send(res, 502, { error: e.message || '오류가 났습니다' });
+  }
+  return out;
+}
+
+// `node server.mjs` 로 직접 켰을 때만 포트를 연다 (함수로 불러 쓸 때는 열지 않는다)
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  server.listen(PORT, '127.0.0.1', () => {
+    console.log(`아직서울 초안: http://127.0.0.1:${PORT}  (서울 API 키: ${IS_SAMPLE ? '샘플' : '인증키'}, 실시간 지하철 키: ${METRO_KEY ? '있음' : '없음'}, 카카오맵 키: ${KAKAO_JS_KEY ? '있음' : '없음'}, Claude 키: ${hasKey() ? '있음' : '없음'})`);
+  });
+}

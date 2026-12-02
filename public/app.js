@@ -19,6 +19,8 @@
     home: readHome(),
     sel: null,
     view: 'night', // night: 입체 지도, map: 카카오맵(없으면 OpenStreetMap)
+    lines: {}, // 호선 번호 → 첫차·막차 표 (가려는 곳의 가까운 역에 쓴다)
+    arrivals: {}, // '호선|역' → { at, rows } 실시간 도착
     rec: { choice: null, wish: '', loading: false, sent: 0, result: null, error: null },
   };
 
@@ -287,8 +289,10 @@
     const row = [...document.querySelectorAll('.row[data-id]')].find((r) => r.dataset.id === id);
     if (!row) return;
     row.classList.add('sel');
+    render();
     // 목록이 따로 스크롤되는 넓은 화면에서만 그 줄로 옮긴다 (휴대폰에서는 지도가 화면 밖으로 밀리지 않게)
-    if (getComputedStyle($('#list')).overflowY !== 'visible') row.scrollIntoView({ block: 'nearest' });
+    const fresh = [...document.querySelectorAll('.row[data-id]')].find((r) => r.dataset.id === id);
+    if (fresh && getComputedStyle($('#list')).overflowY !== 'visible') fresh.scrollIntoView({ block: 'nearest' });
   }
   function focusSelected() {
     const v = state.view === 'night' ? nightView : mapView;
@@ -298,6 +302,88 @@
   const kakaoLink = (title, lat, lng) => `https://map.kakao.com/link/to/${encodeURIComponent(title)},${lat},${lng}`;
   function popup(title, lines, lat, lng) {
     return `<b>${esc(title)}</b><br>${lines.filter(Boolean).map(esc).join('<br>')}<br><a href="${kakaoLink(title, lat, lng)}" target="_blank" rel="noopener">카카오맵 길찾기</a>`;
+  }
+
+  // ---------- 가려는 곳의 가까운 역: 막차, 첫차, 지금 들어오는 열차 ----------
+  // "지하철 4호선 혜화역 4번 출구" → { line: 4, name: '혜화' }
+  function stationOf(text) {
+    const m = String(text || '').match(/([1-9])호선[^역]*?([가-힣0-9·]+)(?:\([^)]*\))?역/);
+    return m ? { line: Number(m[1]), name: m[2] } : null;
+  }
+  const baseName = (s) => String(s || '').replace(/\(.*?\)/g, '').replace(/역$/, '').trim();
+  const lineLoading = new Set();
+  const lineTried = {};
+  function loadLine(no) {
+    // 원본이 빈 결과를 줄 때가 있어, 못 받은 호선은 1분 뒤에 다시 묻는다
+    if (state.lines[no] || lineLoading.has(no) || Date.now() - (lineTried[no] || 0) < 60000) return;
+    lineTried[no] = Date.now();
+    lineLoading.add(no);
+    get('/api/lasttrain?line=' + encodeURIComponent(String(no).padStart(2, '0') + '호선'))
+      .then((d) => {
+        if (!d.rows.length) return;
+        state.lines[no] = d;
+        render();
+      })
+      .catch(() => {})
+      .finally(() => lineLoading.delete(no));
+  }
+  // 그 역의 방향별 막차와 가장 이른 첫차. 표를 아직 못 받았으면 null.
+  function trainsAt(st, n) {
+    if (!st) return null;
+    const d = state.lines[st.line];
+    if (!d) {
+      loadLine(st.line);
+      return null;
+    }
+    const rows = d.rows.filter((r) => baseName(r.station) === st.name && r.last !== null);
+    if (!rows.length) return null;
+    const lasts = rows.map((r) => ({ to: r.to, last: r.last, left: r.last - n.nightMin })).sort((a, b) => b.last - a.last);
+    const firsts = rows.filter((r) => r.first !== null).sort((a, b) => a.first - b.first);
+    return { lasts, first: firsts[0] || null, full: rows[0].station };
+  }
+  function trainsHtml(st, n) {
+    const t = trainsAt(st, n);
+    if (!t) return null;
+    const alive = t.lasts.filter((x) => x.left > 0);
+    const lastText = alive.length ? alive.map((x) => `${esc(x.to)}행 ${hhmm(x.last)} <b>${span(x.left)} 남음</b>`).join(', ') : '<b>오늘 막차는 끊겼습니다</b>';
+    const firstText = t.first ? ` 첫차 ${hhmm(t.first.first)}` : '';
+    return `<span class="raw train${alive.some((x) => x.left <= 60) || !alive.length ? ' soon' : ''}">${lineBadge(st.line)}${esc(st.name)}역 막차 ${lastText}.${firstText}</span>`;
+  }
+  // 고른 곳의 역에 지금 들어오는 열차. 20초가 지나면 다시 받는다.
+  const arrLoading = new Set();
+  function arrivalsHtml(st) {
+    if (!st || !(state.config && state.config.metro)) return null;
+    const t = trainsAt(st, now());
+    const name = t ? t.full : st.name; // 첫차·막차 표에 적힌 역 이름이 실시간 자료의 이름과 같다
+    const key = st.line + '|' + name;
+    const hit = state.arrivals[key];
+    if ((!hit || Date.now() - hit.at > 20000) && !arrLoading.has(key)) {
+      arrLoading.add(key);
+      get(`/api/arrivals?line=${st.line}&station=${encodeURIComponent(name)}`)
+        .then((d) => {
+          state.arrivals[key] = { at: Date.now(), rows: d.rows };
+        })
+        .catch(() => {
+          state.arrivals[key] = { at: Date.now(), rows: null };
+        })
+        .finally(() => {
+          arrLoading.delete(key);
+          render();
+        });
+    }
+    if (!hit) return '<span class="raw live">지금 들어오는 열차를 확인하고 있습니다.</span>';
+    if (!hit.rows) return '<span class="raw live">실시간 열차 정보를 받지 못했습니다.</span>';
+    if (!hit.rows.length) return '<span class="raw live">지금 들어오는 열차가 없습니다.</span>';
+    // 방향마다 가장 먼저 오는 열차 하나씩
+    const seen = new Set();
+    const bits = [];
+    for (const r of hit.rows.slice().sort((a, b) => (a.secs ?? 9e9) - (b.secs ?? 9e9))) {
+      if (seen.has(r.dir)) continue;
+      seen.add(r.dir);
+      const when = r.secs > 0 ? `${Math.floor(r.secs / 60) ? Math.floor(r.secs / 60) + '분 ' : ''}${r.secs % 60 ? (r.secs % 60) + '초 ' : ''}뒤` : r.msg;
+      bits.push(`${esc(r.to)}행 <b>${esc(when)}</b>${r.secs > 0 && r.at ? ` (지금 ${esc(r.at)})` : ''}${r.lastCar ? ' <b>막차</b>' : ''}`);
+    }
+    return `<span class="raw live">지금 들어오는 열차: ${bits.join(', ')}</span>`;
   }
 
   // ---------- 화면 조각 ----------
@@ -385,6 +471,8 @@
         esc(it.free),
         !showRaw && it.subway ? withLines(it.subway) : null,
         showRaw ? `<span class="raw">${esc(it.hours.raw)}</span>` : null,
+        it.st.kind !== 'closed' ? trainsHtml(stationOf(it.subway), n) : null,
+        state.sel === it.id ? arrivalsHtml(stationOf(it.subway)) : null,
       ];
       return rowHtml({ id: it.id, cls: rowClass(it.st), cell: timeCell(it.st), title: esc(it.title), meta: metaHtml(bits), bar: it.st.kind === 'open' ? beam(it.st).h : null });
     });
@@ -504,7 +592,13 @@
       return c;
     };
     const alive = (items) => sortByStatus(items.filter((it) => it.st.kind !== 'closed'));
-    const spots = alive(spotItems(n)).map((it) => timed(it, '야경명소', { near: clip(it.subway, 200), place: it.addr }));
+    const lastAt = (it) => {
+      const st = stationOf(it.subway);
+      const t = trainsAt(st, n);
+      const best = t && t.lasts.find((x) => x.left > 0);
+      return best ? `${st.name}역 막차 ${hhmm(best.last)}, ${best.left}분 남음` : undefined;
+    };
+    const spots = alive(spotItems(n)).map((it) => timed(it, '야경명소', { near: clip(it.subway, 200), place: it.addr, last_train_here: lastAt(it) }));
     const areas = areaItems()
       .filter((r) => r.ok)
       .map((r) => {
@@ -713,6 +807,7 @@
     document.querySelectorAll('.row.sel').forEach((x) => x.classList.remove('sel'));
     row.classList.add('sel');
     focusSelected();
+    render(); // 고른 곳의 역에 지금 들어오는 열차를 붙인다
   });
   document.querySelector('.viewsw').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-view]');

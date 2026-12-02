@@ -14,7 +14,7 @@ node server.mjs
 
 `npm install` 은 추천 기능이 쓰는 Claude SDK를 받습니다. 건너뛰어도 추천을 뺀 나머지 화면은 동작합니다.
 
-브라우저에서 http://127.0.0.1:8797 을 엽니다.
+브라우저에서 http://127.0.0.1:8797 을 엽니다. 배포본은 https://still-seoul.netlify.app 입니다.
 
 ## 인증키
 
@@ -23,7 +23,8 @@ node server.mjs
 
 | 값 | 어디서 받나 | 없을 때 |
 |---|---|---|
-| `SEOUL_API_KEY` | data.seoul.go.kr 인증키 신청 | 샘플 키로 동작 |
+| `SEOUL_API_KEY` | data.seoul.go.kr 인증키 신청 > 일반 인증키 | 샘플 키로 동작 |
+| `SEOUL_METRO_KEY` | data.seoul.go.kr 인증키 신청 > 실시간 지하철 인증키 (일반 인증키와 다름) | "지금 들어오는 열차"만 빠짐 |
 | `KAKAO_JS_KEY` | developers.kakao.com 앱의 JavaScript 키. 그 키의 JS SDK 도메인에 `http://127.0.0.1:8797` 등록, 제품 설정에서 카카오맵 사용 ON | 평면 지도가 OpenStreetMap으로 표시 |
 | `ANTHROPIC_API_KEY` | platform.claude.com 의 API Keys | 추천 받기 버튼이 꺼짐 |
 
@@ -39,7 +40,7 @@ powershell -ExecutionPolicy Bypass -File dev\set_keys.ps1
 
 | 화면 | 쓰는 자료 | 내용 |
 |---|---|---|
-| 열려 있는 곳 | 서울시 야경명소 정보 (OA-22579) | 운영시간 문장에서 시작·종료 시각을 읽어 "몇 분 남음"으로 정렬. 끝난 곳은 아래로 내림 |
+| 열려 있는 곳 | 서울시 야경명소 정보 (OA-22579), 첫차·막차 정보 (OA-15492), 지하철 실시간 도착정보 (OA-12764) | 운영시간 문장에서 시작·종료 시각을 읽어 "몇 분 남음"으로 정렬. 끝난 곳은 아래로 내림. 곳마다 가까운 역의 방향별 막차와 남은 시간, 첫차를 붙이고, 고른 곳은 그 역에 지금 들어오는 열차까지 보여 줌 |
 | 청년이 모인 동네 | 서울시 실시간 도시데이터 (OA-21285) | 20·30대 비율, 혼잡도, 22시 예측 인구, 음식·음료 가맹점 수 |
 | 오늘 행사 | 서울시 문화행사 정보 (OA-15486) | 오늘 날짜 행사와 진행 여부 |
 | 막차 | 서울교통공사 호선별 첫차·막차 정보 (OA-15492) | 역별 막차 시각과 남은 시간. "내 막차"로 지정하면 위에 계속 표시 |
@@ -81,7 +82,23 @@ Claude는 화면이 보낸 후보 목록 안에서만 고르고, 답은 JSON 스
 로고는 시계의 밤 9시부터 새벽 1시까지를 노랗게 남긴 원입니다(`public/brand/mark.svg`).
 안내판 옆 서울 야경 사진(`public/brand/seoul-night.jpg`)은 실제 촬영본이 아니라 fal의 Seedream 5.5로 만든 이미지이며, 화면 아래에도 그렇게 적어 두었습니다.
 
+## 배포 (Netlify)
+
+화면은 `public/` 그대로, `/api/*` 는 `netlify/functions/api.mjs` 가 받습니다(하는 일은 `server.mjs` 와 같음). 인증키는 Netlify 사이트의 환경 변수에 둡니다.
+
+```
+netlify env:import .env
+netlify deploy --prod --dir public --functions netlify/functions
+```
+
+- 배포 주소를 바꾸면 카카오 디벨로퍼스의 JavaScript 키 > JS SDK 도메인에 새 주소를 추가해야 카카오맵이 뜹니다. 서울 열린데이터와 Claude 키는 주소와 상관없습니다.
+- 추천은 요금이 드는 호출이라 한 시간에 30번(`REC_PER_HOUR`)까지만 받습니다. 서버리스에서는 인스턴스마다 따로 세므로 느슨한 제한입니다.
+- 상위 폴더에 다른 사이트로 연결된 `.netlify/state.json` 이 있으면 그 사이트로 올라갑니다. `netlify status` 로 연결 대상을 확인하고 `--site` 를 붙이세요.
+
 ## 아직 안 된 것
+
+- 가까운 역은 야경명소 자료의 지하철 안내 문장에서 읽습니다(51곳 중 43곳). 행사는 역 정보가 없어 막차가 붙지 않습니다.
+- 첫차·막차 원본이 가끔 한 호선을 "자료 없음"으로 돌려줍니다. 그때는 그 호선의 막차가 잠시 빠졌다가 1분 뒤 다시 받습니다.
 
 - 입체 지도는 WebGL이 필요합니다. 그리지 못하는 기기에서는 평면 지도만 나옵니다.
 - 방문 인증, "밤 카드" 공유, 영문판은 없습니다.
@@ -99,6 +116,7 @@ dev/set_keys.ps1  인증키 입력 창 (Windows)
 dev/build_geo.mjs 입체 지도용 서울 지형 만들기 (OpenStreetMap → public/data/seoul.json)
 public/           화면 (index.html, app.js, style.css)
 public/night3d.js 입체 지도 (three.js)
+netlify.toml, netlify/functions/api.mjs   Netlify 배포용 설정과 함수
 public/brand/     로고, 안내판 사진
 public/vendor/    leaflet, three
 test/             운영시간 읽기 테스트 (node --test)

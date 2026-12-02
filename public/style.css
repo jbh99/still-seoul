@@ -154,6 +154,10 @@ main { flex: 1; min-height: 0; display: flex; }
 .row .meta { margin-top: 2px; font-size: 13.5px; color: var(--sub); overflow-wrap: anywhere; }
 .row .meta .m { margin-right: 10px; }
 .row .meta .raw { display: block; }
+.row .meta .train { margin-top: 5px; padding-top: 5px; border-top: 1px dotted var(--rule); color: var(--ink); }
+.row .meta .train b, .row .meta .live b { font-weight: 800; font-variant-numeric: tabular-nums; }
+.row .meta .train.soon b { color: var(--urgent); }
+.row .meta .live { color: var(--ink); }
 .row .meta a { color: var(--ink); }
 
 /* 지하철 호선 표시: 실제 노선 색 */
