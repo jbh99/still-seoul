@@ -67,10 +67,15 @@ async function cached(key, ttlMs, fn) {
 
 function kstNow() {
   const d = new Date(Date.now() + 9 * 3600 * 1000);
+  const minutes = d.getUTCHours() * 60 + d.getUTCMinutes();
+  // 새벽 5시 전은 화면과 같이 "전날 밤"으로 본다 (일요일 밤 00:30 → 일요일 막차·일요일 행사)
+  const night = new Date(d.getTime() - (minutes < 300 ? 24 * 3600 * 1000 : 0));
   return {
     date: d.toISOString().slice(0, 10),
     dow: d.getUTCDay(),
-    minutes: d.getUTCHours() * 60 + d.getUTCMinutes(),
+    minutes,
+    nightDate: night.toISOString().slice(0, 10),
+    nightDow: night.getUTCDay(),
   };
 }
 
@@ -159,9 +164,15 @@ async function getArea(name) {
     const p = first(c.LIVE_PPLTN_STTS);
     const cm = first(c.LIVE_CMRCL_STTS);
     const w = first(c.WEATHER_STTS);
-    const stations = (c.SUB_STTS || []).map((s) => ({ name: s.SUB_STN_NM, line: s.SUB_STN_LINE, lat: num(s.SUB_STN_Y), lng: num(s.SUB_STN_X) }));
+    // 항목이 하나뿐이면 배열이 아닌 객체로 올 수 있어 배열로 맞춘다. 좌표는 서울 범위 밖 값(뒤바뀐 위경도 등)을 버린다.
+    const list = (v) => (Array.isArray(v) ? v : v ? [v] : []);
+    const inSeoul = (p) => p.lat > 37.4 && p.lat < 37.75 && p.lng > 126.7 && p.lng < 127.25;
+    const stations = list(c.SUB_STTS).map((s) => ({ name: s.SUB_STN_NM, line: s.SUB_STN_LINE, lat: num(s.SUB_STN_Y), lng: num(s.SUB_STN_X) }));
     const food = (cm.CMRCL_RSB || []).filter((x) => x.RSB_LRG_CTGR === '음식·음료').reduce((a, x) => a + (num(x.RSB_MCT_CNT) || 0), 0);
-    const pin = stations.find((s) => s.lat && s.lng) || null;
+    // 지도 위치는 지하철역 좌표. 역 자료가 비어 있는 장소(예: 연남동)는 그 장소 안 버스 정류장들의 가운데로 잡는다.
+    const stops = list(c.BUS_STN_STTS).map((b) => ({ lat: num(b.BUS_STN_Y), lng: num(b.BUS_STN_X) })).filter((b) => b.lat && b.lng && inSeoul(b));
+    const mid = (k) => stops.reduce((a, b) => a + b[k], 0) / stops.length;
+    const pin = stations.find((s) => s.lat && s.lng && inSeoul(s)) || (stops.length ? { lat: Number(mid('lat').toFixed(6)), lng: Number(mid('lng').toFixed(6)) } : null);
     return {
       name: c.AREA_NM,
       ok: true,
@@ -336,7 +347,7 @@ export async function api(url, req, res) {
     case '/api/spots':
       return send(res, 200, await getSpots());
     case '/api/events': {
-      const date = /^\d{4}-\d{2}-\d{2}$/.test(url.searchParams.get('date') || '') ? url.searchParams.get('date') : now.date;
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(url.searchParams.get('date') || '') ? url.searchParams.get('date') : now.nightDate;
       return send(res, 200, { date, ...(await getEvents(date)) });
     }
     case '/api/areas':
@@ -345,7 +356,7 @@ export async function api(url, req, res) {
       const line = LINES.includes(url.searchParams.get('line')) ? url.searchParams.get('line') : '02호선';
       const q = url.searchParams.get('day');
       // 요일 구분: 1 평일, 2 토요일, 3 휴일·일요일 (공휴일 판별은 초안에서 하지 않음)
-      const dayType = ['1', '2', '3'].includes(q) ? q : now.dow === 0 ? '3' : now.dow === 6 ? '2' : '1';
+      const dayType = ['1', '2', '3'].includes(q) ? q : now.nightDow === 0 ? '3' : now.nightDow === 6 ? '2' : '1';
       return send(res, 200, { line, dayType, ...(await getLastTrains(line, dayType)) });
     }
     case '/api/arrivals': {

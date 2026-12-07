@@ -50,6 +50,11 @@
       simulated: state.sim !== null,
     };
   }
+  // 막차 시간표의 요일 구분(1 평일, 2 토요일, 3 휴일). 새벽은 전날 밤 기준이고, 바꿔 본 시각도 따른다.
+  const dayType = () => {
+    const d = now().nightDow;
+    return d === 0 ? '3' : d === 6 ? '2' : '1';
+  };
   const hhmm = (m) => {
     const x = ((m % 1440) + 1440) % 1440;
     return String(Math.floor(x / 60)).padStart(2, '0') + ':' + String(x % 60).padStart(2, '0');
@@ -318,14 +323,30 @@
     if (state.lines[no] || lineLoading.has(no) || Date.now() - (lineTried[no] || 0) < 60000) return;
     lineTried[no] = Date.now();
     lineLoading.add(no);
-    get('/api/lasttrain?line=' + encodeURIComponent(String(no).padStart(2, '0') + '호선'))
+    const day = dayType();
+    get('/api/lasttrain?line=' + encodeURIComponent(String(no).padStart(2, '0') + '호선') + '&day=' + day)
       .then((d) => {
-        if (!d.rows.length) return;
+        if (!d.rows.length || day !== dayType()) return; // 받는 사이에 요일 구분이 바뀌었으면 버린다
         state.lines[no] = d;
         render();
       })
       .catch(() => {})
       .finally(() => lineLoading.delete(no));
+  }
+  // 막차 표는 요일 구분(평일·토요일·휴일)마다 다르다. 시각을 바꿔 보거나 새벽 5시를 지나
+  // 구분이 바뀌면 받아 둔 표를 버리고 새 구분으로 다시 받는다.
+  let linesDay = null;
+  function syncDay() {
+    const d = dayType();
+    if (linesDay === null) linesDay = d;
+    if (d === linesDay) return;
+    linesDay = d;
+    state.lines = {};
+    for (const k of Object.keys(lineTried)) delete lineTried[k];
+    if (state.data.trains) {
+      delete state.data.trains;
+      if (state.tab === 'trains') load('trains', '/api/lasttrain?line=' + encodeURIComponent(state.line) + '&day=' + d);
+    }
   }
   // 그 역의 방향별 막차와 가장 이른 첫차. 표를 아직 못 받았으면 null.
   function trainsAt(st, n) {
@@ -337,7 +358,12 @@
     }
     const rows = d.rows.filter((r) => baseName(r.station) === st.name && r.last !== null);
     if (!rows.length) return null;
-    const lasts = rows.map((r) => ({ to: r.to, last: r.last, left: r.last - n.nightMin })).sort((a, b) => b.last - a.last);
+    // 갈림길 역(신도림·성수 등)은 같은 방향·같은 시각 줄이 두 번 들어 있어 하나만 남긴다
+    const seen = new Set();
+    const lasts = rows
+      .map((r) => ({ to: r.to, last: r.last, left: r.last - n.nightMin }))
+      .filter((x) => !seen.has(x.to + '|' + x.last) && seen.add(x.to + '|' + x.last))
+      .sort((a, b) => b.last - a.last);
     const firsts = rows.filter((r) => r.first !== null).sort((a, b) => a.first - b.first);
     return { lasts, first: firsts[0] || null, full: rows[0].station };
   }
@@ -592,11 +618,14 @@
       return c;
     };
     const alive = (items) => sortByStatus(items.filter((it) => it.st.kind !== 'closed'));
+    // 가까운 역의 방향별 막차. 방향마다 막차가 달라서 남은 방향을 이른 순으로 모두 보낸다.
     const lastAt = (it) => {
       const st = stationOf(it.subway);
       const t = trainsAt(st, n);
-      const best = t && t.lasts.find((x) => x.left > 0);
-      return best ? `${st.name}역 막차 ${hhmm(best.last)}, ${best.left}분 남음` : undefined;
+      if (!t) return undefined;
+      const left = t.lasts.filter((x) => x.left > 0).sort((a, b) => a.last - b.last);
+      if (!left.length) return `${st.name}역 오늘 막차 끊김`;
+      return `${st.name}역 막차 ` + left.map((x) => `${x.to}행 ${hhmm(x.last)}(${x.left}분 남음)`).join(', ');
     };
     const spots = alive(spotItems(n)).map((it) => timed(it, '야경명소', { near: clip(it.subway, 200), place: it.addr, last_train_here: lastAt(it) }));
     const areas = areaItems()
@@ -620,16 +649,32 @@
     return [...spots, ...areas, ...events].slice(0, MAX_SEND);
   }
 
+  // 추천 전에 명소 근처 역의 막차 표를 받아 둔다. 최대 4초 기다리고, 못 받은 곳은 막차 정보 없이 보낸다.
+  function linesReady(n, ms = 4000) {
+    const open = spotItems(n).filter((it) => it.st.kind !== 'closed');
+    const need = [...new Set(open.map((it) => stationOf(it.subway)).filter(Boolean).map((st) => st.line))].filter((no) => !state.lines[no]);
+    need.forEach((no) => loadLine(no));
+    const t0 = Date.now();
+    return new Promise((resolve) => {
+      (function wait() {
+        if (need.every((no) => state.lines[no] || !lineLoading.has(no)) || Date.now() - t0 > ms) resolve();
+        else setTimeout(wait, 150);
+      })();
+    });
+  }
+
   async function ask() {
     const rec = state.rec;
     if (rec.loading) return;
+    rec.loading = true;
+    rec.error = null;
+    rec.sent = candidates(now()).length;
+    render();
+    await linesReady(now());
     const n = now();
     const list = candidates(n);
     const left = state.home ? state.home.last - n.nightMin : 0;
-    rec.loading = true;
-    rec.error = null;
     rec.sent = list.length;
-    render();
     try {
       const res = await fetch('/api/recommend', {
         method: 'POST',
@@ -734,6 +779,7 @@
   let lastPointsKey = '';
   let lastNightKey = '';
   function render() {
+    syncDay();
     const n = now();
     const out = { spots: renderSpots, areas: renderAreas, events: renderEvents, trains: renderTrains, rec: renderRecommend }[state.tab](n);
     renderSign(n, out.lead);
@@ -773,7 +819,7 @@
     if (tab === 'spots' && !state.data.spots) load('spots', '/api/spots');
     if (tab === 'events' && !state.data.events) load('events', '/api/events');
     if (tab === 'areas' && !state.data.areas) load('areas', '/api/areas');
-    if (tab === 'trains' && !state.data.trains) load('trains', '/api/lasttrain?line=' + encodeURIComponent(state.line));
+    if (tab === 'trains' && !state.data.trains) load('trains', '/api/lasttrain?line=' + encodeURIComponent(state.line) + '&day=' + dayType());
     if (tab === 'rec') ['spots', 'events', 'areas'].forEach(loadTab); // 추천은 세 자료를 모두 본다
   }
 
@@ -821,7 +867,7 @@
     if (e.target.id === 'line') {
       state.line = e.target.value;
       delete state.data.trains;
-      load('trains', '/api/lasttrain?line=' + encodeURIComponent(state.line));
+      load('trains', '/api/lasttrain?line=' + encodeURIComponent(state.line) + '&day=' + dayType());
       render();
     }
   });
